@@ -39,6 +39,7 @@ Das erzeugt `RTX-HDR-Kalibrierung.exe`. Weitere Bibliotheken sind nicht nötig.
 
 - Gemessen wird das Signal der Grafikkarte, nicht das Licht des Bildschirms. Dafür ist ein Messgerät nötig.
 - Der Zugriff auf den Filter und die Registry-Werte ist von NVIDIA nicht offiziell dokumentiert und kann sich mit einem Treiber-Update ändern.
-- Der Treiber lädt den Filter im Hintergrund. Die erste Messung kann deshalb einige Sekunden dauern.
+- Der Treiber vergibt RTX Video HDR nur einmal im ganzen System. Läuft in einem Browser oder Player ein Video mit RTX HDR, wartet das Programm, bis der Filter frei ist, und misst dann automatisch.
+- Der Treiber kann die Ausgabe begrenzen. Auf dem Testsystem kamen bei eingestellten 1500 Nits rund 1000 Nits heraus.
 
 Dies ist kein Produkt von NVIDIA. NVIDIA und RTX sind Marken der NVIDIA Corporation.

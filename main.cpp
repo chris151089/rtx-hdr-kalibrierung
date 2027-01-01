@@ -12,6 +12,7 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -199,17 +200,21 @@ bool blt(D3D11_MAPPED_SUBRESOURCE& m) { // danach muss rb wieder freigegeben wer
     c->CopyResource(rb.Get(), out.Get());
     return SUCCEEDED(c->Map(rb.Get(), 0, D3D11_MAP_READ, 0, &m)) || fail(L"Messwerte konnten nicht gelesen werden.");
 }
-// Solange der Treiber das KI-Modell laedt, liefert er nur SDR-Umrechnung mit Weiss = 203 Nits.
-// RTX HDR beginnt bei 400 Nits, der Unterschied ist daher eindeutig. Erwartet das Graustufenbild.
-bool waitActive() {
-    ULONGLONG t0 = GetTickCount64(); int good = 0;
-    while (GetTickCount64() - t0 < 20000) {
+// Der Treiber vergibt RTX Video HDR nur einmal im ganzen System. Haelt ein anderes Programm den Filter
+// (z. B. ein Browservideo), kommt nur SDR-Umrechnung mit Weiss bei rund 200 Nits. RTX HDR beginnt bei
+// 400 Nits, der Unterschied ist daher eindeutig. Erwartet das Graustufenbild.
+// Wartet hoechstens limit ms (0 = unbegrenzt) und meldet nach 2 s ueber blocked(), dass der Filter fehlt.
+bool waitActive(ULONGLONG limit, std::function<void()> blocked, std::function<bool()> cancelled) {
+    ULONGLONG t0 = GetTickCount64(); int good = 0; bool told = false;
+    for (;;) {
+        ULONGLONG t = GetTickCount64() - t0; if (cancelled()) return fail(L"Abgebrochen.");
+        if (limit && t > limit) return fail(L"Der RTX-HDR-Filter ist belegt oder ausgeschaltet.");
         D3D11_MAPPED_SUBRESOURCE m; if (!blt(m)) return false;
         UINT v = ((UINT*)((BYTE*)m.pData + H / 4 * m.RowPitch))[W - 20]; c->Unmap(rb.Get(), 0);
         if (pqToNits(((v >> 10) & 1023) / 1023.) > 300) { if (++good >= 10) return true; } else good = 0;
-        Sleep(good ? 2 : 16);
+        if (!good && t > 2000 && !told) { told = true; blocked(); }
+        Sleep(good ? 2 : told ? 100 : 16);
     }
-    return fail(L"RTX Video HDR ist nicht angesprungen. Ist es in der NVIDIA App und HDR in Windows eingeschaltet?");
 }
 bool run(const Image& im, std::vector<V3>& res) {
     if (!load(im)) return false;
@@ -234,12 +239,12 @@ static Measure evaluate(const std::vector<V3>& v) {
 
 // ---------- Programmzustand ----------
 struct Job { Settings set; Measure meas; std::vector<V3> rtx; };
-static Job measureJob(const Image& img) {
+static Job measureJob(const Image& img, ULONGLONG limit, std::function<void()> blocked, std::function<bool()> cancelled) {
     Job j; Image chart = chartImage(); std::vector<V3> v;
     for (int tries = 0; tries < 3; tries++) {
         Rtx x; j.set = readSettings();
         // Graubild nach dem Vorschaubild erneut messen: so ist sicher, dass der Filter durchgehend aktiv war.
-        if (!(x.init() && x.load(chart) && x.waitActive() && x.run(img, j.rtx) && x.run(chart, v))) { j.meas.err = x.err; return j; }
+        if (!(x.init() && x.load(chart) && x.waitActive(limit, blocked, cancelled) && x.run(img, j.rtx) && x.run(chart, v))) { j.meas.err = x.err; return j; }
         j.meas = evaluate(v); if (j.meas.peak > 300 && readSettings() == j.set) return j;
     }
     j.meas = Measure(); j.meas.err = L"Messung instabil. Bitte andere Videos schlie\u00dfen und neu messen."; return j;
@@ -250,7 +255,7 @@ struct App {
     ComPtr<ID3D11Device> d3d; ComPtr<ID3D11DeviceContext> ctx; ComPtr<IDXGISwapChain3> sc; ComPtr<ID2D1DeviceContext> dc; ComPtr<IDWriteFactory> dw; ComPtr<ID2D1SolidColorBrush> br;
     ComPtr<ID2D1Bitmap1> target, bmpRef, bmpRtx;
     int page = 0; double tPeak = 600, tMid = 60, tGamma = 2.2; bool setPeak = false, setMid = false; double split = .5;
-    Image img; std::vector<V3> rtx; Settings set; Measure meas; std::vector<Sample> hist; bool refDirty = true, full = false, busy = false, again = false; WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
+    Image img; std::vector<V3> rtx; Settings set; Measure meas; std::vector<Sample> hist; bool refDirty = true, full = false, busy = false, blocked = false; WINDOWPLACEMENT wp = { sizeof(WINDOWPLACEMENT) };
     bool hdr = false; double dispMax = 0; wstring dispName;
     float mx = -1, my = -1; bool down = false, click = false; int active = 0, focus = 0; wstring ini;
 } A;
@@ -284,7 +289,8 @@ static void buildRef() {
     upload(A.bmpRef, [&](int i) { V3 c = { lin[A.img[i].r],lin[A.img[i].g],lin[A.img[i].b] }; double k = lut[(int)(sqrt(std::min(lum709(c), 1.0)) * 4096 + .5)]; return V3{ c.r * k,c.g * k,c.b * k }; });
     A.refDirty = false;
 }
-const UINT WM_MEASURED = WM_APP + 1;
+const UINT WM_MEASURED = WM_APP + 1, WM_BLOCKED = WM_APP + 2;
+static std::atomic<int> gGen{ 0 };
 static void applyJob(Job& j) {
     A.set = j.set; A.meas = j.meas; if (!A.meas.ok) { A.bmpRtx.Reset(); return; }
     A.rtx.swap(j.rtx); upload(A.bmpRtx, [&](int i) { return A.rtx[i]; });
@@ -293,9 +299,13 @@ static void applyJob(Job& j) {
         A.hist.push_back({ A.set,A.meas.gamma,A.meas.sat });
     }
 }
-static void remeasure() {
-    if (A.busy) { A.again = true; return; }
-    A.busy = true; std::thread([img = A.img, h = A.hwnd] { Job* j = new Job(measureJob(img)); if (!PostMessageW(h, WM_MEASURED, 0, (LPARAM)j)) delete j; }).detach();
+static void remeasure() { // eine noch laufende Messung wird durch die neue Nummer abgebrochen
+    int g = ++gGen; A.busy = true; A.blocked = false;
+    std::thread([img = A.img, h = A.hwnd, g] {
+        static std::atomic<bool> one{ false }; while (one.exchange(true)) Sleep(5); // nie zwei Messungen gleichzeitig
+        Job* j = new Job(measureJob(img, 0, [=] { PostMessageW(h, WM_BLOCKED, g, 0); }, [=] { return gGen != g; })); one = false;
+        if (!PostMessageW(h, WM_MEASURED, g, (LPARAM)j)) delete j;
+    }).detach();
 }
 // Aus zwei Messungen mit sonst gleichen Reglern den passenden Reglerwert schaetzen
 static bool suggest(bool contrast, double goal, int& out) {
@@ -375,7 +385,7 @@ static void pageStart(float x, float y, float w, float h) {
     row(L"HDR in Windows", A.hdr ? L"Aktiv" : L"Aus \u2013 bitte in den Anzeigeeinstellungen einschalten", A.hdr);
     row(L"RTX Video HDR", !A.set.found ? L"Einstellungen nicht gefunden" : A.set.on ? L"Ein" : L"Aus \u2013 bitte in der NVIDIA App einschalten", A.set.found && A.set.on);
     if (A.set.found) row(L"Aktuelle Regler", fmt(L"%d Nits  \u00b7  %d Nits  \u00b7  Kontrast %+d  \u00b7  S\u00e4ttigung %+d", A.set.peak, A.set.mid, A.set.contrast, A.set.sat), true);
-    row(L"Gemessene Ausgabe", A.busy ? L"Messung l\u00e4uft, das kann einige Sekunden dauern \u2026" : A.meas.ok ? fmt(L"Spitze %.0f Nits  \u00b7  Mittelgrau %.1f Nits", A.meas.peak, A.meas.mid) : A.meas.err, A.meas.ok || A.busy);
+    row(L"Gemessene Ausgabe", A.blocked ? L"Filter belegt \u2013 bitte laufende Videos schlie\u00dfen" : A.busy ? L"Messung l\u00e4uft \u2026" : A.meas.ok ? fmt(L"Spitze %.0f Nits  \u00b7  Mittelgrau %.1f Nits", A.meas.peak, A.meas.mid) : A.meas.err, A.blocked ? false : A.meas.ok || A.busy);
     if (A.dispMax > 0) row(L"Monitor meldet", fmt(L"max. %.0f Nits (oft ungenau, Schritt 1 pr\u00fcft das)", A.dispMax), true);
     y += 8; text(L"Vorher: Nachtmodus und automatische Helligkeit ausschalten, den Raum wie beim Filmschauen abdunkeln und am Fernseher HGIG oder \u201eDynamisches Tone-Mapping aus\u201c w\u00e4hlen, falls vorhanden.", x, y, std::min(w, 760.f), 14, DIM);
     if (!A.hdr && button(L"Anzeigeeinstellungen", x, y + 54, 200)) ShellExecuteW(0, L"open", L"ms-settings:display", 0, 0, SW_SHOWNORMAL);
@@ -400,19 +410,20 @@ static void pageMid(float x, float y, float w, float h) {
 static void pageFine(float x, float y, float w, float h) {
     text(L"Abgleich mit der NVIDIA App", x, y, w, 28, TXT, true);
     if (button(L"NVIDIA App \u00f6ffnen", x + w - 180, y + 2, 180, true)) openNvidia();
-    text(L"Trage die Zielwerte unter System \u2192 Video \u2192 HDR ein und best\u00e4tige mit OK. Das Programm misst danach automatisch neu.", x, y + 44, w, 15, TXT);
+    if (A.blocked) text(L"Der RTX-HDR-Filter ist gerade belegt, der Treiber vergibt ihn nur einmal. Schlie\u00dfe Tabs und Programme mit laufenden Videos. Sobald er frei ist, wird automatisch gemessen.", x, y + 40, w, 14, AMB);
+    else text(L"Trage die Zielwerte unter System \u2192 Video \u2192 HDR ein und best\u00e4tige mit OK. Das Programm misst danach automatisch neu.", x, y + 44, w, 15, TXT);
     float ty = y + 84; const float c1 = x + 16, c2 = x + w * .24f, c3 = x + w * .36f, c4 = x + w * .56f; box(R(x, ty, w, 176), PANEL, 8);
     text(L"Regler", c1, ty + 10, 200, 12, DIM); text(L"Jetzt", c2, ty + 10, 100, 12, DIM); text(L"Gemessen", c3, ty + 10, 200, 12, DIM); text(L"N\u00e4chster Schritt", c4, ty + 10, 300, 12, DIM);
     bool pmok = false;
     auto row = [&](int i, const wchar_t* k, const wstring& now, const wstring& me, const wstring& todo, bool ok) { float yy = ty + 32 + i * 35; A.dc->DrawLine({ x + 16,yy }, { x + w - 16,yy }, br(LINE), 1); text(k, c1, yy + 8, w * .22f, 14, TXT); text(now, c2, yy + 8, 110, 14, TXT, true); text(me, c3, yy + 8, w * .2f, 14, TXT); text((ok ? L"\u2713  " : L"") + todo, c4, yy + 8, w * .43f, 14, ok ? Col{ 100,190,8 } : AMB, true); };
-    if (A.busy) text(L"Messung l\u00e4uft, das kann einige Sekunden dauern \u2026", c1, ty + 50, w - 32, 14, TXT);
-    else if (A.set.found && A.meas.ok) {
+    if (A.set.found && (A.meas.ok || A.busy)) {
+        const bool have = A.meas.ok && !A.busy; const wstring none = L"\u2026";
         bool p = A.set.peak == (int)lround(A.tPeak), m = A.set.mid == (int)lround(A.tMid); pmok = p && m;
-        row(0, L"Max. Helligkeit", fmt(L"%d Nits", A.set.peak), fmt(L"%.0f Nits", A.meas.peak), p ? L"passt" : fmt(L"auf %.0f Nits stellen", A.tPeak), p);
-        row(1, L"Mittlere Graustufen", fmt(L"%d Nits", A.set.mid), fmt(L"%.1f Nits", A.meas.mid), m ? L"passt" : fmt(L"auf %.0f Nits stellen", A.tMid), m);
-        int v; auto todo = [&](bool con, double is, double goal, double tol, bool& ok) -> wstring { ok = pmok && fabs(is - goal) <= tol; if (!pmok) return L"zuerst die oberen Werte setzen"; if (!con && fabs(A.meas.gamma - A.tGamma) > .05) return L"zuerst den Kontrast abschlie\u00dfen"; if (ok) return L"passt"; if (suggest(con, goal, v)) return fmt(L"auf %+d stellen (berechnet)", v); return is < goal ? L"um 10 erh\u00f6hen, dann neu messen" : L"um 10 senken, dann neu messen"; };
-        bool ok; auto sg = [](int q) { return q ? fmt(L"%+d", q) : wstring(L"0"); }; wstring t = todo(true, A.meas.gamma, A.tGamma, .05, ok); row(2, L"Kontrast", sg(A.set.contrast), fmt(L"Schatten-Gamma %.2f", A.meas.gamma), t, ok);
-        t = todo(false, A.meas.sat, 100, 3, ok); row(3, L"S\u00e4ttigung", sg(A.set.sat), fmt(L"%.0f %% vom Original", A.meas.sat), t, ok);
+        row(0, L"Max. Helligkeit", fmt(L"%d Nits", A.set.peak), have ? fmt(L"%.0f Nits", A.meas.peak) : none, p ? (have && A.meas.peak < A.set.peak * .93 ? L"passt (Treiber begrenzt die Ausgabe)" : L"passt") : fmt(L"auf %.0f Nits stellen", A.tPeak), p);
+        row(1, L"Mittlere Graustufen", fmt(L"%d Nits", A.set.mid), have ? fmt(L"%.1f Nits", A.meas.mid) : none, m ? L"passt" : fmt(L"auf %.0f Nits stellen", A.tMid), m);
+        int v; auto todo = [&](bool con, double is, double goal, double tol, bool& ok) -> wstring { if (!have) { ok = false; return L"wartet auf die Messung"; } ok = pmok && fabs(is - goal) <= tol; if (!pmok) return L"zuerst die oberen Werte setzen"; if (!con && fabs(A.meas.gamma - A.tGamma) > .05) return L"zuerst den Kontrast abschlie\u00dfen"; if (ok) return L"passt"; if (suggest(con, goal, v)) return fmt(L"auf %+d stellen (berechnet)", v); return is < goal ? L"um 10 erh\u00f6hen, dann neu messen" : L"um 10 senken, dann neu messen"; };
+        bool ok; auto sg = [](int q) { return q ? fmt(L"%+d", q) : wstring(L"0"); }; wstring t = todo(true, A.meas.gamma, A.tGamma, .05, ok); row(2, L"Kontrast", sg(A.set.contrast), have ? fmt(L"Schatten-Gamma %.2f", A.meas.gamma) : none, t, ok);
+        t = todo(false, A.meas.sat, 100, 3, ok); row(3, L"S\u00e4ttigung", sg(A.set.sat), have ? fmt(L"%.0f %% vom Original", A.meas.sat) : none, t, ok);
     } else text(A.meas.ok ? L"NVIDIA-Einstellungen nicht gefunden. Schalte RTX Video HDR in der NVIDIA App ein." : A.meas.err, c1, ty + 50, w - 32, 14, AMB);
     float by = ty + 188; text(L"Schatten:", x, by + 8, 70, 14, DIM); const wchar_t* nm[] = { L"Heller (2,0)",L"Neutral (2,2)",L"Kino (2,4)" };
     for (int i = 0; i < 3; i++) { double g = 2 + i * .2; if (button(nm[i], x + 76 + i * 128.f, by, 120, false, fabs(A.tGamma - g) < .05)) { A.tGamma = g; A.refDirty = true; saveIni(); } }
@@ -476,7 +487,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         else if (d && A.focus == 1) { A.tPeak = std::clamp(A.tPeak + d * 10, 400., 1500.); A.setPeak = A.refDirty = true; saveIni(); }
         else if (d && A.focus == 2) { A.tMid = std::clamp(A.tMid + d, 10., 100.); A.setMid = A.refDirty = true; saveIni(); }
         InvalidateRect(h, 0, 0); return 0; }
-    case WM_MEASURED: { Job* j = (Job*)lp; A.busy = false; if (!A.again) applyJob(*j); delete j; if (A.again) { A.again = false; remeasure(); } InvalidateRect(h, 0, 0); return 0; }
+    case WM_BLOCKED: if ((int)wp == gGen) { A.blocked = true; InvalidateRect(h, 0, 0); } return 0;
+    case WM_MEASURED: { Job* j = (Job*)lp; if ((int)wp == gGen) { A.busy = A.blocked = false; applyJob(*j); InvalidateRect(h, 0, 0); } delete j; return 0; }
     case WM_TIMER: { bool o = A.hdr; checkDisplay(); if (Settings n = readSettings(); !(n == A.set)) { A.set = n; remeasure(); InvalidateRect(h, 0, 0); } else if (o != A.hdr) InvalidateRect(h, 0, 0); return 0; }
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: ValidateRect(h, 0); if (A.sc && A.target) { draw(); if (A.sc) { HRESULT hr = A.sc->Present(1, 0); if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { MessageBoxW(h, L"Der Grafiktreiber wurde neu gestartet. Bitte das Programm neu \u00f6ffnen.", L"RTX Video HDR", MB_ICONWARNING); DestroyWindow(h); } } } return 0;
@@ -496,7 +508,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(0, COINIT_APARTMENTTHREADED); int ac; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &ac);
     if (ac > 1 && AttachConsole(ATTACH_PARENT_PROCESS)) { FILE* f; if (!GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))) freopen_s(&f, "CONOUT$", "w", stdout); }
     if (!initGraphics()) { MessageBoxW(0, L"Direct3D konnte nicht gestartet werden.", L"RTX Video HDR", MB_ICONERROR); return 1; }
-    A.img = sceneImage(); A.set = readSettings(); loadIni(); checkDisplay(); if (ac > 1) { Job j = measureJob(A.img); applyJob(j); }
+    A.img = sceneImage(); A.set = readSettings(); loadIni(); checkDisplay(); if (ac > 1) { Job j = measureJob(A.img, 8000, [] {}, [] { return false; }); applyJob(j); }
     if (ac > 1 && !wcscmp(av[1], L"--messen")) { if (!A.meas.ok) { printf("Fehler: %ls\n", A.meas.err.c_str()); return 1; } printf("Regler: %d / %d / %+d / %+d\nSpitze %.1f  Mittelgrau %.1f  Schatten-Gamma %.3f  Saettigung %.1f %%\n", A.set.peak, A.set.mid, A.set.contrast, A.set.sat, A.meas.peak, A.meas.mid, A.meas.gamma, A.meas.sat); for (int i = 0; i < NG; i++) printf("%3d %%  %7.2f  Ziel %7.2f\n", i * 5, A.meas.grey[i], targetNits(i / 20., A.tPeak, A.tMid, A.tGamma)); return 0; }
     if (ac > 3 && !wcscmp(av[1], L"--bild")) return shot(av[2], _wtoi(av[3]), ac > 4 ? _wtoi(av[4]) : 1280, ac > 5 ? _wtoi(av[5]) : 800, 1);
     WNDCLASSW wc = {}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.hCursor = LoadCursor(0, IDC_ARROW); wc.lpszClassName = L"RtxHdrKalibrierung"; RegisterClassW(&wc);
