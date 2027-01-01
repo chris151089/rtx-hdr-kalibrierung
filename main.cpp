@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include "sprache.h"
 #pragma comment(lib,"d3d11")
 #pragma comment(lib,"d2d1")
 #pragma comment(lib,"dwrite")
@@ -260,17 +261,18 @@ struct App {
     float mx = -1, my = -1; bool down = false, click = false; int active = 0, focus = 0; wstring ini;
 } A;
 
-static wstring fmt(const wchar_t* f, ...) { wchar_t b[1024]; va_list a; va_start(a, f); vswprintf(b, 1024, f, a); va_end(a); for (wchar_t* p = b; *p; p++) if (*p == L'.' && p > b && iswdigit(p[-1]) && iswdigit(p[1])) *p = L','; return b; }
+static wstring fmt(const wchar_t* f, ...) { wchar_t b[1024]; va_list a; va_start(a, f); vswprintf(b, 1024, tr(f), a); va_end(a); if (!gEnglish) for (wchar_t* p = b; *p; p++) if (*p == L'.' && p > b && iswdigit(p[-1]) && iswdigit(p[1])) *p = L','; return b; }
 
 static void saveIni() {
     auto put = [](const wchar_t* k, double v) { WritePrivateProfileStringW(L"Ziel", k, std::to_wstring((int)lround(v)).c_str(), A.ini.c_str()); };
-    if (A.setPeak) put(L"Spitze", A.tPeak); if (A.setMid) put(L"Mittelgrau", A.tMid); put(L"Gamma100", A.tGamma * 100);
+    if (A.setPeak) put(L"Spitze", A.tPeak); if (A.setMid) put(L"Mittelgrau", A.tMid); put(L"Gamma100", A.tGamma * 100); put(L"Sprache", gEnglish ? 2 : 1);
 }
 static void loadIni() {
     wchar_t p[MAX_PATH]; GetModuleFileNameW(0, p, MAX_PATH); A.ini = p; A.ini = A.ini.substr(0, A.ini.find_last_of(L'\\')) + L"\\Kalibrierung.ini";
     auto get = [](const wchar_t* k) { return (int)GetPrivateProfileIntW(L"Ziel", k, 0, A.ini.c_str()); };
     if (A.set.found) { A.tPeak = A.set.peak; A.tMid = A.set.mid; }
     if (int v = get(L"Spitze")) { A.tPeak = v; A.setPeak = true; } if (int v = get(L"Mittelgrau")) { A.tMid = v; A.setMid = true; } if (int v = get(L"Gamma100")) A.tGamma = v / 100.;
+    int lang = get(L"Sprache"); gEnglish = lang ? lang == 2 : PRIMARYLANGID(GetUserDefaultUILanguage()) != LANG_GERMAN;
     A.tPeak = std::clamp(A.tPeak, 400., 1500.); A.tMid = std::clamp(A.tMid, 10., 100.); A.tGamma = std::clamp(A.tGamma, 1.8, 2.6);
 }
 static void checkDisplay() {
@@ -321,11 +323,11 @@ static bool suggest(bool contrast, double goal, int& out) {
 static void loadImage(const wchar_t* path) {
     ComPtr<IWICImagingFactory> w; CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&w)); if (!w) return;
     ComPtr<IWICBitmapDecoder> d; ComPtr<IWICBitmapFrameDecode> f; UINT iw = 0, ih = 0;
-    if (FAILED(w->CreateDecoderFromFilename(path, 0, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d)) || FAILED(d->GetFrame(0, &f)) || FAILED(f->GetSize(&iw, &ih)) || !iw || !ih) { MessageBoxW(A.hwnd, L"Das Bild konnte nicht gelesen werden.", L"RTX Video HDR", MB_ICONWARNING); return; }
+    if (FAILED(w->CreateDecoderFromFilename(path, 0, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &d)) || FAILED(d->GetFrame(0, &f)) || FAILED(f->GetSize(&iw, &ih)) || !iw || !ih) { MessageBoxW(A.hwnd, tr(L"Das Bild konnte nicht gelesen werden."), L"RTX Video HDR", MB_ICONWARNING); return; }
     double k = std::max(W / double(iw), H / double(ih)); UINT sw = std::max<UINT>(W, (UINT)lround(iw * k)), sh = std::max<UINT>(H, (UINT)lround(ih * k));
     ComPtr<IWICBitmapScaler> s; w->CreateBitmapScaler(&s); ComPtr<IWICFormatConverter> c; w->CreateFormatConverter(&c); Image n(W * H); WICRect r = { (INT)(sw - W) / 2,(INT)(sh - H) / 2,W,H };
     if (SUCCEEDED(c->Initialize(f.Get(), GUID_WICPixelFormat24bppRGB, WICBitmapDitherTypeNone, 0, 0, WICBitmapPaletteTypeCustom)) && SUCCEEDED(s->Initialize(c.Get(), sw, sh, WICBitmapInterpolationModeFant)) && SUCCEEDED(s->CopyPixels(&r, W * 3, W * H * 3, (BYTE*)n.data()))) { A.img.swap(n); A.refDirty = true; remeasure(); }
-    else MessageBoxW(A.hwnd, L"Das Bildformat wird nicht unterst\u00fctzt.", L"RTX Video HDR", MB_ICONWARNING);
+    else MessageBoxW(A.hwnd, tr(L"Das Bildformat wird nicht unterst\u00fctzt."), L"RTX Video HDR", MB_ICONWARNING);
 }
 static void openImage() {
     wchar_t p[MAX_PATH] = L""; OPENFILENAMEW o = { sizeof o }; o.hwndOwner = A.hwnd; o.lpstrFile = p; o.nMaxFile = MAX_PATH; o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR; o.lpstrFilter = L"Bilder\0*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff;*.webp\0";
@@ -333,7 +335,7 @@ static void openImage() {
 }
 static void openNvidia() {
     wchar_t p[MAX_PATH]; ExpandEnvironmentStringsW(L"%ProgramFiles%\\NVIDIA Corporation\\NVIDIA App\\CEF\\NVIDIA App.exe", p, MAX_PATH);
-    if ((INT_PTR)ShellExecuteW(A.hwnd, L"open", p, 0, 0, SW_SHOWNORMAL) <= 32) MessageBoxW(A.hwnd, L"Bitte die NVIDIA App \u00fcber das Startmen\u00fc \u00f6ffnen.", L"RTX Video HDR", MB_ICONINFORMATION);
+    if ((INT_PTR)ShellExecuteW(A.hwnd, L"open", p, 0, 0, SW_SHOWNORMAL) <= 32) MessageBoxW(A.hwnd, tr(L"Bitte die NVIDIA App \u00fcber das Startmen\u00fc \u00f6ffnen."), L"RTX Video HDR", MB_ICONINFORMATION);
 }
 
 // ---------- Zeichnen (Farben in Nits) ----------
@@ -342,11 +344,11 @@ const Col TXT = { 170,172,168 }, DIM = { 72,75,72 }, GRN = { 62,125,2 }, PANEL =
 static ID2D1Brush* br(Col c, float a = 1) { A.br->SetColor(D2D1::ColorF(c.r / 80, c.g / 80, c.b / 80, a)); return A.br.Get(); }
 static D2D1_RECT_F R(float x, float y, float w, float h) { return { x,y,x + w,y + h }; }
 static void box(D2D1_RECT_F r, Col c, float rad = 0) { if (rad > 0) A.dc->FillRoundedRectangle({ r,rad,rad }, br(c)); else A.dc->FillRectangle(r, br(c)); }
-static float text(const wstring& s, float x, float y, float w, float size, Col c, bool bold = false, int align = 0) {
+static float text(const wstring& key0, float x, float y, float w, float size, Col c, bool bold = false, int align = 0) {
     static std::vector<std::pair<int, ComPtr<IDWriteTextFormat>>> cache; int key = (int)(size * 10) * 10 + bold * 5 + align; ComPtr<IDWriteTextFormat> f;
     for (auto& k : cache) if (k.first == key) f = k.second;
     if (!f) { A.dw->CreateTextFormat(L"Segoe UI", 0, bold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, L"de-de", &f); f->SetTextAlignment((DWRITE_TEXT_ALIGNMENT)(align == 1 ? DWRITE_TEXT_ALIGNMENT_CENTER : align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING : DWRITE_TEXT_ALIGNMENT_LEADING)); cache.push_back({ key,f }); }
-    ComPtr<IDWriteTextLayout> l; A.dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f.Get(), std::max(w, 1.f), 2000, &l); if (!l) return 0;
+    const wstring s = tr(key0.c_str()); ComPtr<IDWriteTextLayout> l; A.dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f.Get(), std::max(w, 1.f), 2000, &l); if (!l) return 0;
     A.dc->DrawTextLayout({ x,y }, l.Get(), br(c)); DWRITE_TEXT_METRICS m; l->GetMetrics(&m); return m.height;
 }
 static bool over(D2D1_RECT_F r) { return A.mx >= r.left && A.mx < r.right && A.my >= r.top && A.my < r.bottom; }
@@ -415,7 +417,7 @@ static void pageFine(float x, float y, float w, float h) {
     float ty = y + 84; const float c1 = x + 16, c2 = x + w * .24f, c3 = x + w * .36f, c4 = x + w * .56f; box(R(x, ty, w, 176), PANEL, 8);
     text(L"Regler", c1, ty + 10, 200, 12, DIM); text(L"Jetzt", c2, ty + 10, 100, 12, DIM); text(L"Gemessen", c3, ty + 10, 200, 12, DIM); text(L"N\u00e4chster Schritt", c4, ty + 10, 300, 12, DIM);
     bool pmok = false;
-    auto row = [&](int i, const wchar_t* k, const wstring& now, const wstring& me, const wstring& todo, bool ok) { float yy = ty + 32 + i * 35; A.dc->DrawLine({ x + 16,yy }, { x + w - 16,yy }, br(LINE), 1); text(k, c1, yy + 8, w * .22f, 14, TXT); text(now, c2, yy + 8, 110, 14, TXT, true); text(me, c3, yy + 8, w * .2f, 14, TXT); text((ok ? L"\u2713  " : L"") + todo, c4, yy + 8, w * .43f, 14, ok ? Col{ 100,190,8 } : AMB, true); };
+    auto row = [&](int i, const wchar_t* k, const wstring& now, const wstring& me, const wstring& todo, bool ok) { float yy = ty + 32 + i * 35; A.dc->DrawLine({ x + 16,yy }, { x + w - 16,yy }, br(LINE), 1); text(k, c1, yy + 8, w * .22f, 14, TXT); text(now, c2, yy + 8, 110, 14, TXT, true); text(me, c3, yy + 8, w * .2f, 14, TXT); text(wstring(ok ? L"\u2713  " : L"") + tr(todo.c_str()), c4, yy + 8, w * .43f, 14, ok ? Col{ 100,190,8 } : AMB, true); };
     if (A.set.found && (A.meas.ok || A.busy)) {
         const bool have = A.meas.ok && !A.busy; const wstring none = L"\u2026";
         bool p = A.set.peak == (int)lround(A.tPeak), m = A.set.mid == (int)lround(A.tMid); pmok = p && m;
@@ -440,6 +442,7 @@ static void draw() {
     const wchar_t* steps[] = { L"Start",L"1  Max. Helligkeit",L"2  Mittlere Graustufen",L"3  Abgleich" }; int go = A.page; box(R(0, 0, 220, A.h), { 1.8f,1.9f,1.85f });
     text(L"RTX Video HDR", 24, 28, 180, 16, TXT, true); text(L"Kalibrierung", 24, 50, 180, 13, DIM);
     for (int i = 0; i < 4; i++) { auto r = R(12, 96 + i * 44.f, 196, 38); if (i == A.page || over(r)) box(r, i == A.page ? Col{ 9,13,5 } : Col{ 5,5,5 }, 6); if (i == A.page) box(R(12, 104 + i * 44.f, 3, 22), GRN); text(steps[i], 28, 105 + i * 44.f, 180, 14, i == A.page ? TXT : DIM, i == A.page); if (over(r) && A.click) go = i; }
+    for (int i = 0; i < 2; i++) if (button(i ? L"English" : L"Deutsch", 20 + i * 92.f, A.h - 112, 86, false, gEnglish == !!i)) { gEnglish = !!i; saveIni(); if (A.hwnd) { SetWindowTextW(A.hwnd, tr(L"RTX Video HDR Kalibrierung")); InvalidateRect(A.hwnd, 0, 0); } }
     text(L"F11  Vollbild\nEsc  Vollbild beenden", 24, A.h - 60, 190, 12, DIM);
     float x = 252, y = 28, w = A.w - x - 32, h = A.h - y - 76;
     if (A.page == 0) pageStart(x, y, w, h); else if (A.page == 1) pagePeak(x, y, w, h); else if (A.page == 2) pageMid(x, y, w, h); else pageFine(x, y, w, h);
@@ -491,29 +494,37 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     case WM_MEASURED: { Job* j = (Job*)lp; if ((int)wp == gGen) { A.busy = A.blocked = false; applyJob(*j); InvalidateRect(h, 0, 0); } delete j; return 0; }
     case WM_TIMER: { bool o = A.hdr; checkDisplay(); if (Settings n = readSettings(); !(n == A.set)) { A.set = n; remeasure(); InvalidateRect(h, 0, 0); } else if (o != A.hdr) InvalidateRect(h, 0, 0); return 0; }
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: ValidateRect(h, 0); if (A.sc && A.target) { draw(); if (A.sc) { HRESULT hr = A.sc->Present(1, 0); if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { MessageBoxW(h, L"Der Grafiktreiber wurde neu gestartet. Bitte das Programm neu \u00f6ffnen.", L"RTX Video HDR", MB_ICONWARNING); DestroyWindow(h); } } } return 0;
+    case WM_PAINT: ValidateRect(h, 0); if (A.sc && A.target) { draw(); if (A.sc) { HRESULT hr = A.sc->Present(1, 0); if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) { MessageBoxW(h, tr(L"Der Grafiktreiber wurde neu gestartet. Bitte das Programm neu \u00f6ffnen."), L"RTX Video HDR", MB_ICONWARNING); DestroyWindow(h); } } } return 0;
     case WM_DESTROY: saveIni(); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, m, wp, lp);
 }
+static void out(const wstring& s) { char b[2048]; WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, b, sizeof b, 0, 0); puts(b); }
 // Testmodus: Seite ohne Fenster rendern und als PNG speichern (HDR auf SDR begrenzt)
 static int shot(const wchar_t* path, int page, int w, int h, float k) {
     A.page = page; A.w = w / k; A.h = h / k; A.scale = k; D3D11_TEXTURE2D_DESC t = { (UINT)w,(UINT)h,1,1,DXGI_FORMAT_R16G16B16A16_FLOAT,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0 }; ComPtr<ID3D11Texture2D> a, b; A.d3d->CreateTexture2D(&t, 0, &a); t.BindFlags = 0; t.Usage = D3D11_USAGE_STAGING; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ; A.d3d->CreateTexture2D(&t, 0, &b);
     ComPtr<IDXGISurface> s; a.As(&s); bindTarget(s.Get()); draw(); A.ctx->CopyResource(b.Get(), a.Get()); D3D11_MAPPED_SUBRESOURCE m; if (FAILED(A.ctx->Map(b.Get(), 0, D3D11_MAP_READ, 0, &m))) return 1;
     auto hf = [](unsigned short v) { int e = (v >> 10) & 31, f = v & 1023; double d = e ? ldexp(1 + f / 1024., e - 15) : ldexp(f / 1024., -14); return v >> 15 ? -d : d; }; std::vector<BYTE> o(w * h * 3); double mx = 0;
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) for (int c = 0; c < 3; c++) { double n = 80 * hf(((unsigned short*)((BYTE*)m.pData + y * m.RowPitch))[x * 4 + c]); mx = std::max(mx, n); o[(y * w + x) * 3 + 2 - c] = b8(pow(std::clamp(n / 203, 0., 1.), 1 / 2.2)); }
-    printf("Seite %d: hellster Pixel %.0f Nits\n", page, mx); ComPtr<IWICImagingFactory> wf; CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wf)); ComPtr<IWICStream> st; wf->CreateStream(&st); st->InitializeFromFilename(path, GENERIC_WRITE); ComPtr<IWICBitmapEncoder> e; wf->CreateEncoder(GUID_ContainerFormatPng, 0, &e); e->Initialize(st.Get(), WICBitmapEncoderNoCache); ComPtr<IWICBitmapFrameEncode> fr; e->CreateNewFrame(&fr, 0); fr->Initialize(0); fr->SetSize(w, h); WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR; fr->SetPixelFormat(&pf); fr->WritePixels(h, w * 3, (UINT)o.size(), o.data()); fr->Commit(); return FAILED(e->Commit());
+    out(fmt(L"Seite %d: hellster Pixel %.0f Nits", page, mx)); ComPtr<IWICImagingFactory> wf; CoCreateInstance(CLSID_WICImagingFactory, 0, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wf)); ComPtr<IWICStream> st; wf->CreateStream(&st); st->InitializeFromFilename(path, GENERIC_WRITE); ComPtr<IWICBitmapEncoder> e; wf->CreateEncoder(GUID_ContainerFormatPng, 0, &e); e->Initialize(st.Get(), WICBitmapEncoderNoCache); ComPtr<IWICBitmapFrameEncode> fr; e->CreateNewFrame(&fr, 0); fr->Initialize(0); fr->SetSize(w, h); WICPixelFormatGUID pf = GUID_WICPixelFormat24bppBGR; fr->SetPixelFormat(&pf); fr->WritePixels(h, w * 3, (UINT)o.size(), o.data()); fr->Commit(); return FAILED(e->Commit());
 }
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); CoInitializeEx(0, COINIT_APARTMENTTHREADED); int ac; LPWSTR* av = CommandLineToArgvW(GetCommandLineW(), &ac);
     if (ac > 1 && AttachConsole(ATTACH_PARENT_PROCESS)) { FILE* f; if (!GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))) freopen_s(&f, "CONOUT$", "w", stdout); }
-    if (!initGraphics()) { MessageBoxW(0, L"Direct3D konnte nicht gestartet werden.", L"RTX Video HDR", MB_ICONERROR); return 1; }
-    A.img = sceneImage(); A.set = readSettings(); loadIni(); checkDisplay(); if (ac > 1) { Job j = measureJob(A.img, 8000, [] {}, [] { return false; }); applyJob(j); }
-    if (ac > 1 && !wcscmp(av[1], L"--messen")) { if (!A.meas.ok) { printf("Fehler: %ls\n", A.meas.err.c_str()); return 1; } printf("Regler: %d / %d / %+d / %+d\nSpitze %.1f  Mittelgrau %.1f  Schatten-Gamma %.3f  Saettigung %.1f %%\n", A.set.peak, A.set.mid, A.set.contrast, A.set.sat, A.meas.peak, A.meas.mid, A.meas.gamma, A.meas.sat); for (int i = 0; i < NG; i++) printf("%3d %%  %7.2f  Ziel %7.2f\n", i * 5, A.meas.grey[i], targetNits(i / 20., A.tPeak, A.tMid, A.tGamma)); return 0; }
-    if (ac > 3 && !wcscmp(av[1], L"--bild")) return shot(av[2], _wtoi(av[3]), ac > 4 ? _wtoi(av[4]) : 1280, ac > 5 ? _wtoi(av[5]) : 800, 1);
+    if (!initGraphics()) { MessageBoxW(0, tr(L"Direct3D konnte nicht gestartet werden."), L"RTX Video HDR", MB_ICONERROR); return 1; }
+    A.img = sceneImage(); A.set = readSettings(); loadIni(); for (int i = 1; i + 1 < ac; i++) if (!wcscmp(av[i], L"--lang")) gEnglish = !wcscmp(av[i + 1], L"en");
+    checkDisplay(); if (ac > 1) { Job j = measureJob(A.img, 8000, [] {}, [] { return false; }); applyJob(j); }
+    if (ac > 1 && (!wcscmp(av[1], L"--messen") || !wcscmp(av[1], L"--measure"))) {
+        if (!A.meas.ok) { out(wstring(tr(L"Fehler")) + L": " + tr(A.meas.err.c_str())); return 1; }
+        out(fmt(L"Regler: %d / %d / %+d / %+d", A.set.peak, A.set.mid, A.set.contrast, A.set.sat));
+        out(fmt(L"Spitze %.1f  Mittelgrau %.1f  Schatten-Gamma %.3f  S\u00e4ttigung %.1f %%", A.meas.peak, A.meas.mid, A.meas.gamma, A.meas.sat));
+        for (int i = 0; i < NG; i++) out(fmt(L"%3d %%  %7.2f  ", i * 5, A.meas.grey[i]) + tr(L"Ziel") + fmt(L" %7.2f", targetNits(i / 20., A.tPeak, A.tMid, A.tGamma)));
+        return 0;
+    }
+    if (ac > 3 && (!wcscmp(av[1], L"--bild") || !wcscmp(av[1], L"--image"))) return shot(av[2], _wtoi(av[3]), ac > 4 ? _wtoi(av[4]) : 1280, ac > 5 ? _wtoi(av[5]) : 800, 1);
     WNDCLASSW wc = {}; wc.lpfnWndProc = proc; wc.hInstance = hi; wc.hCursor = LoadCursor(0, IDC_ARROW); wc.lpszClassName = L"RtxHdrKalibrierung"; RegisterClassW(&wc);
-    HWND h = CreateWindowW(wc.lpszClassName, L"RTX Video HDR Kalibrierung", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 860, 0, 0, hi, 0); float k = GetDpiForWindow(h) / 96.f; MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+    HWND h = CreateWindowW(wc.lpszClassName, tr(L"RTX Video HDR Kalibrierung"), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1280, 860, 0, 0, hi, 0); float k = GetDpiForWindow(h) / 96.f; MONITORINFO mi = { sizeof mi }; GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
     int mw = mi.rcWork.right - mi.rcWork.left, mh = mi.rcWork.bottom - mi.rcWork.top, ww = std::min((int)(1340 * k), mw), wh = std::min((int)(900 * k), mh); SetWindowPos(h, 0, mi.rcWork.left + (mw - ww) / 2, mi.rcWork.top + (mh - wh) / 2, ww, wh, SWP_NOZORDER);
-    A.hwnd = h; resize(); if (!A.sc) { MessageBoxW(0, L"Das HDR-Fenster konnte nicht angelegt werden.", L"RTX Video HDR", MB_ICONERROR); return 1; }
+    A.hwnd = h; resize(); if (!A.sc) { MessageBoxW(0, tr(L"Das HDR-Fenster konnte nicht angelegt werden."), L"RTX Video HDR", MB_ICONERROR); return 1; }
     checkDisplay(); remeasure(); ShowWindow(h, show); SetTimer(h, 1, 700, 0); MSG m; while (GetMessageW(&m, 0, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); } return 0;
 }
