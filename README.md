@@ -1,45 +1,47 @@
-# RTX Video HDR Kalibrierung
+# RTX Video HDR Calibration
 
-Ein Windows-Programm, das beim Einstellen von NVIDIA RTX Video HDR hilft. Es schickt Testbilder durch den HDR-Filter des Treibers, misst die Ausgabe in Nits und zeigt, welche Werte du in der NVIDIA App eintragen solltest.
+A Windows tool that helps you set up NVIDIA RTX Video HDR. It sends test images through the driver's HDR filter, measures the output in nits and shows which values to enter in the NVIDIA App.
 
-![Abgleich: Ziel und echte RTX-Ausgabe nebeneinander](docs/abgleich.png)
+![Comparison step: target and actual RTX output side by side](docs/abgleich.png)
 
-Das Programm liest die NVIDIA-Einstellungen nur aus. Es ändert weder den Treiber noch die Registry.
+The tool only reads your NVIDIA settings. It does not change the driver or the registry.
 
-## Ablauf
+The user interface is currently in German only.
 
-1. **Max. Helligkeit:** Regler schieben, bis die Raute im hellen Feld gerade verschwindet. Dort liegt die Grenze des Bildschirms.
-2. **Mittlere Graustufen:** Grundhelligkeit an einer HDR-Szene einstellen (angenäherte Vorschau).
-3. **Abgleich:** Werte in der NVIDIA App unter *System → Video → HDR* eintragen. Das Programm vergleicht Ziel und gemessene Ausgabe und schlägt Werte für Kontrast und Sättigung vor.
+## How it works
 
-## Voraussetzungen
+1. **Peak brightness** (*Max. Helligkeit*): move the slider until the diamond in the bright square just disappears. That is the limit of your display.
+2. **Middle grey** (*Mittlere Graustufen*): set the overall brightness using an HDR scene (approximate preview).
+3. **Comparison** (*Abgleich*): enter the values in the NVIDIA App under *System → Video → HDR*. The tool compares the target with the measured output and suggests values for contrast and saturation.
 
-- NVIDIA-RTX-Grafikkarte mit RTX Video HDR, in der NVIDIA App eingeschaltet
-- HDR-Bildschirm, HDR in Windows eingeschaltet
-- Zum Bauen: Visual Studio mit C++-Werkzeugen und Windows SDK
+## Requirements
 
-Getestet bisher nur mit einer GeForce RTX 5070 unter Windows 10.
+- NVIDIA RTX graphics card with RTX Video HDR, enabled in the NVIDIA App
+- HDR display, with HDR enabled in Windows
+- To build: Visual Studio with the C++ tools and the Windows SDK
 
-## Bauen
+So far tested only with a GeForce RTX 5070 on Windows 10.
+
+## Building
 
 ```
 bauen.bat
 ```
 
-Das erzeugt `RTX-HDR-Kalibrierung.exe`. Weitere Bibliotheken sind nicht nötig.
+This creates `RTX-HDR-Kalibrierung.exe`. No other libraries are needed.
 
-## Kommandozeile
+## Command line
 
-| Aufruf | Wirkung |
+| Command | Effect |
 |---|---|
-| `RTX-HDR-Kalibrierung.exe --messen` | Gibt Regler und gemessene Kurve als Text aus |
-| `RTX-HDR-Kalibrierung.exe --bild datei.png 3 1280 800` | Speichert eine Programmseite (0 bis 3) als PNG |
+| `RTX-HDR-Kalibrierung.exe --messen` | Prints the current settings and the measured curve as text |
+| `RTX-HDR-Kalibrierung.exe --bild file.png 3 1280 800` | Saves one page of the tool (0 to 3) as a PNG |
 
-## Grenzen
+## Limitations
 
-- Gemessen wird das Signal der Grafikkarte, nicht das Licht des Bildschirms. Dafür ist ein Messgerät nötig.
-- Der Zugriff auf den Filter und die Registry-Werte ist von NVIDIA nicht offiziell dokumentiert und kann sich mit einem Treiber-Update ändern.
-- Der Treiber vergibt RTX Video HDR nur einmal im ganzen System. Läuft in einem Browser oder Player ein Video mit RTX HDR, wartet das Programm, bis der Filter frei ist, und misst dann automatisch.
-- Der Treiber kann die Ausgabe begrenzen. Auf dem Testsystem kamen bei eingestellten 1500 Nits rund 1000 Nits heraus.
+- The tool measures the signal from the graphics card, not the light from the display. That would require a measuring device.
+- Access to the filter and the registry values is not officially documented by NVIDIA and may change with a driver update.
+- The driver appears to grant RTX Video HDR to only one program at a time. If a video with RTX HDR is playing in a browser or player, the tool waits until the filter is free and then measures automatically.
+- The driver may limit the output. On the test system, a setting of 1500 nits produced about 1000 nits.
 
-Dies ist kein Produkt von NVIDIA. NVIDIA und RTX sind Marken der NVIDIA Corporation.
+This is not an NVIDIA product. NVIDIA and RTX are trademarks of NVIDIA Corporation.
